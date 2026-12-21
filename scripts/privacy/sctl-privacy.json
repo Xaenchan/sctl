@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "readOnly": false,
+  "blocked": ["accounts.google.com", "login.live.com", "login.microsoftonline.com", "auth.openai.com", "platform.openai.com", "paypal.com", "*.paypal.com"],
+  "protected": [],
+  "patterns": [],
+  "scope": "",
+  "until": 0
+}

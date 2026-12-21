@@ -103,6 +103,7 @@ func NewRootCmd() *cobra.Command {
 		newServeCmd(),
 		newServiceCmd(),
 		newMcpCmd(),
+		newPrivacyCmd(),
 		newConnectCmd(),
 		newStatusCmd(),
 		newBrowsersCmd(),
