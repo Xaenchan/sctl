@@ -1,9 +1,36 @@
 {
-  "version": 1,
+  "version": 2,
+  "sites": {
+    "accounts.google.com": {
+      "level": 5,
+      "until": -1
+    },
+    "login.live.com": {
+      "level": 5,
+      "until": -1
+    },
+    "login.microsoftonline.com": {
+      "level": 5,
+      "until": -1
+    },
+    "auth.openai.com": {
+      "level": 5,
+      "until": -1
+    },
+    "platform.openai.com": {
+      "level": 5,
+      "until": -1
+    },
+    "paypal.com": {
+      "level": 5,
+      "until": -1
+    },
+    "*.paypal.com": {
+      "level": 5,
+      "until": -1
+    }
+  },
   "readOnly": false,
-  "blocked": ["accounts.google.com", "login.live.com", "login.microsoftonline.com", "auth.openai.com", "platform.openai.com", "paypal.com", "*.paypal.com"],
-  "protected": [],
   "patterns": [],
-  "scope": "",
-  "until": 0
+  "protected": []
 }
