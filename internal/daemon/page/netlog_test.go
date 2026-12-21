@@ -677,6 +677,16 @@ func TestDebugRequest(t *testing.T) {
 			So(err, ShouldBeNil)
 		})
 
+		Convey("隐私模式只读头部，不获取请求体和响应体", func() {
+			before := len(cdp.bodyCalls())
+			v, err := debugRequest(m, 3, `{"id":1,"body":true,"headersOnly":true}`)
+			So(err, ShouldBeNil)
+			So(v.Status, ShouldEqual, 200)
+			So(v.RequestBody, ShouldBeNil)
+			So(v.ResponseBody, ShouldBeNil)
+			So(cdp.bodyCalls(), ShouldHaveLength, before)
+		})
+
 		Convey("JS 弹框打开时不向浏览器取体:详情照常返回,请求体与响应体写明页面有未处理的 JS 弹框;关掉弹框后可以取到", func() {
 			openDialog(m, 3, "alert", "hi")
 			before := len(cdp.bodyCalls())

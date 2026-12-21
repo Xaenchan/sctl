@@ -186,8 +186,9 @@ func runDebugNetwork(_ context.Context, t *Tab, input json.RawMessage) (any, err
 }
 
 type requestQuery struct {
-	ID   *int64 `json:"id"`
-	Body bool   `json:"body"`
+	HeadersOnly bool   `json:"headersOnly"`
+	ID          *int64 `json:"id"`
+	Body        bool   `json:"body"`
 }
 
 // requestDetails 是 debug request 的结果:共同字段、摘要与详情。头与体原样给出,不打码(spec 设计决策 2)。
@@ -239,6 +240,9 @@ func runDebugRequest(ctx context.Context, t *Tab, input json.RawMessage) (any, e
 	}
 	if res.RequestHeaders == nil {
 		res.RequestHeaders = map[string]string{}
+	}
+	if q.HeadersOnly {
+		return res, nil
 	}
 	if s.hasPostData {
 		body, err := t.fetchBody(ctx, s.requestSession, s.requestID, BodyPartRequest)
