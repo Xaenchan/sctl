@@ -21,9 +21,14 @@ This is an independently maintained fork of [scriptscat/sctl](https://github.com
 Fork-specific changes are maintained by [Xaenchan](https://github.com/Xaenchan). Upstream authors and
 licensing are preserved.
 
-The fork adds local, configurable privacy controls for `sctl mcp` (including AI clients connected through
-an OpenAI tunnel): website blocking, protected userscripts, secret redaction, headers-only network details,
-read-only mode and temporary JavaScript/screenshot access. The ordinary local CLI retains upstream behavior.
+This fork applies [five local access levels](./docs/fork-privacy.md#five-levels) to MCP clients, including
+OpenAI tunnels. Level 2 enables JavaScript, screenshots, filtered text bodies and URL-specific cookie reads
+by default. Use level 3 for limited debugging, 4 for inspection, 5 to block, or 1 for full access.
+Screenshots are unmasked. The ordinary local CLI retains upstream behavior.
+
+Run `sctl privacy` or use [commands and shortcuts](./docs/fork-privacy.md#commands-and-shortcuts).
+For example, `sctl privacy set app.example.org=1:30 *.example.net=5:-1` opens the first site for
+30 minutes and blocks subdomains of the second indefinitely.
 
 - **Setup and configuration:** [Privacy configuration and installation](./docs/fork-privacy.md#setup).
 - **Maintenance:** [Fork changes, source map, limitations and upstream updates](./docs/fork-privacy.md).
