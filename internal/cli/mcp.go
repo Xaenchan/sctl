@@ -42,11 +42,15 @@ func runMcpServe(cmd *cobra.Command, name string) error {
 		return err
 	}
 
+	path, err := mcpserver.PolicyPath()
+	if err != nil {
+		return err
+	}
 	srv := mcpserver.New(mcpserver.Deps{
 		Name:    "scriptcat-" + name,
 		Version: Version,
 		Proto:   p,
-		Caller:  client.WithClientLabel("scriptcat-" + name),
+		Caller:  mcpserver.Private(client.WithClientLabel("scriptcat-"+name), path),
 	})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }

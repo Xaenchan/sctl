@@ -284,6 +284,15 @@ func schemaWithPageTarget(td pageToolDef) string {
 }
 
 func registerPageTool(srv *mcp.Server, td pageToolDef, caller BridgeCaller) {
+	if _, private := caller.(*privateCaller); private {
+		switch td.action {
+		case "debug.request":
+			td.description = "Return a request summary and selected safe headers for a network record ID. Both bodies are disabled regardless of body flag."
+		case "eval", "screenshot":
+			td.description = "Requires a temporary local site grant. " + td.description
+		}
+		td.description = "Privacy mode requires an explicit tabId from tabs_list. " + td.description
+	}
 	inputSchema := schemaWithPageTarget(td)
 	schema := compileInputSchema(td.name, inputSchema)
 	tool := &mcp.Tool{Name: td.name, Description: td.description, InputSchema: json.RawMessage(inputSchema)}
