@@ -1,4 +1,4 @@
-// privacy.go v1.0.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
+// privacy.go v1.2.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
 package mcpserver
 
 import (
@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,14 +19,41 @@ import (
 
 // Policy 仅由本机管理；临时授权只扩展页面操作，不解除黑名单或脱敏。
 type Policy struct {
-	Version   int      `json:"version"`
-	ReadOnly  bool     `json:"readOnly"`
-	Blocked   []string `json:"blocked"`
-	Protected []string `json:"protected"`
-	Patterns  []string `json:"patterns"`
-	Scope     string   `json:"scope"`
-	Until     int64    `json:"until"`
-	rules     []*regexp.Regexp
+	Sites            map[string]SiteRule `json:"sites"`
+	level            int
+	insideBody       bool
+	Version          int               `json:"version"`
+	ReadOnly         bool              `json:"readOnly"`
+	Blocked          []string          `json:"blocked,omitempty"`
+	Protected        []string          `json:"protected"`
+	Patterns         []string          `json:"patterns"`
+	Grants           map[string]Expiry `json:"grants,omitempty"`
+	RequireEvalGrant bool              `json:"requireEvalGrant,omitempty"`
+	Scope            string            `json:"scope,omitempty"`
+	Until            int64             `json:"until,omitempty"`
+	rules            []*regexp.Regexp
+}
+
+// Expiry 使用绝对时间，避免每次重读文件时重置倒计时。-1 表示永久。
+type Expiry int64
+
+func (x Expiry) MarshalJSON() ([]byte, error) {
+	if x == -1 {
+		return []byte("-1"), nil
+	}
+	return json.Marshal(time.Unix(int64(x), 0).UTC().Format(time.RFC3339))
+}
+func (x *Expiry) UnmarshalJSON(b []byte) error {
+	if string(b) == "-1" {
+		*x = -1
+		return nil
+	}
+	var stamp time.Time
+	if err := json.Unmarshal(b, &stamp); err != nil || stamp.Unix() <= 0 {
+		return errors.New("expected RFC3339 expiry or -1")
+	}
+	*x = Expiry(stamp.Unix())
+	return nil
 }
 
 // PolicyPath 与工作目录无关，隧道与菜单必须使用同一份程序。
@@ -51,20 +79,45 @@ func validHost(h string) bool {
 	return true
 }
 func (p *Policy) validate() error {
-	if p.Version != 1 {
-		return errors.New("expected policy version 1")
+	if p.Version != 1 && p.Version != 2 {
+		return errors.New("expected policy version 1 or 2")
 	}
-	for _, s := range append([]string{p.Scope}, p.Blocked...) {
-		if s == "" && p.Scope == "" {
-			continue
+	if p.Sites == nil {
+		p.Sites = map[string]SiteRule{}
+	}
+	if p.Version == 1 {
+		if len(p.Sites) > 0 {
+			return errors.New("sites require version 2")
 		}
-		if s != "*" && !validHost(strings.TrimPrefix(strings.ToLower(s), "*.")) {
-			return errors.New("use a hostname, *.domain or *")
+		if p.RequireEvalGrant {
+			p.Sites["*"] = SiteRule{3, -1}
+		}
+		for h, x := range p.Grants {
+			p.Sites[strings.ToLower(h)] = SiteRule{2, x}
+		}
+		if p.Scope != "" && p.Until > 0 {
+			p.Sites[strings.ToLower(p.Scope)] = SiteRule{2, Expiry(p.Until)}
+		}
+		for _, h := range p.Blocked {
+			p.Sites[strings.ToLower(h)] = SiteRule{5, -1}
+		}
+		p.Version = 2
+		p.Blocked = nil
+		p.Grants = nil
+		p.RequireEvalGrant = false
+		p.Scope = ""
+		p.Until = 0
+	} else if len(p.Blocked) > 0 || len(p.Grants) > 0 || p.Scope != "" || p.Until != 0 || p.RequireEvalGrant {
+		return errors.New("do not mix legacy settings with version 2")
+	}
+	for h, r := range p.Sites {
+		if h != strings.ToLower(h) || (h != "*" && !validHost(strings.TrimPrefix(h, "*."))) || r.Level < 1 || r.Level > 5 || (r.Until != -1 && r.Until <= 0) {
+			return errors.New("use lowercase hosts, level 1-5 and an RFC3339 expiry or -1")
 		}
 	}
-	for _, s := range append(append([]string{}, p.Blocked...), p.Protected...) {
-		if strings.TrimSpace(s) == "" {
-			return errors.New("empty rule")
+	for _, id := range p.Protected {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("empty UUID")
 		}
 	}
 	p.rules = nil
@@ -133,19 +186,60 @@ func matches(h, s string) bool {
 	s = strings.ToLower(s)
 	return s == "*" || s == h || (strings.HasPrefix(s, "*.") && strings.HasSuffix(h, s[1:]))
 }
-func (p Policy) allowed(h string) bool {
+
+// SiteRule 把站点级别与绝对到期时间保存在同一条规则中。
+type SiteRule struct {
+	Level int    `json:"level"`
+	Until Expiry `json:"until"`
+}
+
+func (r SiteRule) Active() bool { return r.Until == -1 || int64(r.Until) > time.Now().Unix() }
+
+// Level 禁止规则优先，其余按精确主机、最长通配符、全局默认值选择。
+func (p Policy) Level(h string) int {
 	if h == "" {
+		return 5
+	}
+	n, best := 2, -1
+	for site, r := range p.Sites {
+		if !r.Active() || !matches(h, site) {
+			continue
+		}
+		if r.Level == 5 {
+			return 5
+		}
+		score := len(site)
+		if site == h {
+			score += 300
+		}
+		if score > best {
+			n, best = r.Level, score
+		}
+	}
+	if p.ReadOnly && n < 4 {
+		return 4
+	}
+	return n
+}
+func (p Policy) allowed(h string) bool { return p.Level(h) < 5 }
+
+// 不能限定站点的工具仅在全局开放且没有例外时直通。
+func (p Policy) unrestricted() bool {
+	if p.Level("*") != 1 || len(p.Protected) > 0 {
 		return false
 	}
-	for _, s := range p.Blocked {
-		if matches(h, s) {
+	for _, r := range p.Sites {
+		if r.Active() && r.Level != 1 {
 			return false
 		}
 	}
 	return true
 }
-func (p Policy) full(h string) bool {
-	return !p.ReadOnly && p.allowed(h) && p.Until > time.Now().Unix() && matches(h, p.Scope)
+func hint(h string, n int) (control.CallResult, error) {
+	if !validHost(h) || n == 5 {
+		return denied("Blocked. Ask the owner to review local privacy rules.")
+	}
+	return denied(fmt.Sprintf("Level %d. Ask the owner to run locally: sctl privacy set %s=2:30", n, h))
 }
 func (p Policy) protected(id string) bool {
 	for _, s := range p.Protected {
@@ -170,13 +264,23 @@ func denied(msg string) (control.CallResult, error) {
 const noAccess = "Blocked by local sctl privacy policy"
 const badConfig = "Check sctl-privacy.json beside sctl.exe"
 
-func (g *privateCaller) CDP(context.Context, string, control.CDPRequest) (control.CallResult, error) {
+func (g *privateCaller) CDP(ctx context.Context, path string, q control.CDPRequest) (control.CallResult, error) {
+	p, err := LoadPolicy(g.path)
+	if err == nil && p.unrestricted() {
+		return g.BridgeCaller.CDP(ctx, path, q)
+	}
 	return denied(noAccess)
 }
 func (g *privateCaller) Browsers(ctx context.Context) ([]control.BrowserInfo, error) {
 	p, e := LoadPolicy(g.path)
 	if e != nil {
 		return nil, errors.New(badConfig)
+	}
+	if p.Level("*") == 5 {
+		return nil, errors.New(noAccess)
+	}
+	if p.unrestricted() {
+		return g.BridgeCaller.Browsers(ctx)
 	}
 	list, e := g.BridgeCaller.Browsers(ctx)
 	if e != nil {
@@ -193,26 +297,45 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 	if e != nil {
 		return denied(badConfig)
 	}
+	if p.unrestricted() {
+		return g.BridgeCaller.Call(ctx, a, t, in, pending)
+	}
+	p.level = p.Level("*")
+	if p.level == 5 {
+		return denied(noAccess)
+	}
 	var x struct{ UUID, URL, Code string }
 	if json.Unmarshal(in, &x) != nil || p.protected(x.UUID) {
 		return denied(noAccess)
 	}
+	host := hostname(x.URL)
 	switch a {
+	case "cookies.list", "cookies.get", "cookies.set", "cookies.remove":
+		if host == "" {
+			return denied("Provide a specific HTTP(S) url for cookies.")
+		}
+		p.level = p.Level(host)
+		if p.level > 2 {
+			return hint(host, p.level)
+		}
+		if p.level != 1 && (a == "cookies.set" || a == "cookies.remove") {
+			return denied("Cookie writes require site level 1.")
+		}
 	case "tabs.list", "scripts.list":
 	case "scripts.metadata.get", "scripts.source.get", "scripts.source.grep", "scripts.logs":
 		if x.UUID == "" {
 			return denied(noAccess)
 		}
 	case "scripts.edit.request", "scripts.toggle.request", "scripts.delete.request":
-		if p.ReadOnly || x.UUID == "" {
+		if p.level >= 4 || x.UUID == "" {
 			return denied(noAccess)
 		}
 	case "scripts.install.request":
-		if p.ReadOnly || x.Code == "" || x.URL != "" || len(p.Protected) > 0 {
+		if p.level >= 4 || x.Code == "" || x.URL != "" || len(p.Protected) > 0 {
 			return denied(noAccess)
 		}
 	case "tabs.open":
-		if p.ReadOnly || !p.allowed(hostname(x.URL)) {
+		if p.Level(host) >= 4 {
 			return denied(noAccess)
 		}
 	default:
@@ -225,6 +348,14 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		if err != nil || current.protected(x.UUID) {
 			return denied(noAccess)
 		}
+		current.level = current.Level("*")
+		if strings.HasPrefix(a, "cookies.") {
+			current.level = current.Level(host)
+		}
+		if current.level > p.level {
+			return denied(noAccess)
+		}
+		current.level = p.level
 		p = current
 	}
 	return p.finish(r, e, false)
@@ -259,51 +390,88 @@ func (g *privateCaller) Page(ctx context.Context, q control.PageRequest) (contro
 	if e != nil {
 		return denied(badConfig)
 	}
-	h := g.tab(ctx, q)
-	if !p.allowed(h) {
-		return denied("Use an explicit tabId from tabs_list and select one browser. Blocked sites are unavailable.")
+	if p.unrestricted() {
+		return g.BridgeCaller.Page(ctx, q)
 	}
-	elevated := false
+	h := g.tab(ctx, q)
+	if h == "" {
+		return denied("Use an explicit tabId from tabs_list and select one browser.")
+	}
+	n := p.Level(h)
+	if n == 5 {
+		return hint(h, n)
+	}
+	if n >= 4 && q.Activate {
+		return hint(h, n)
+	}
 	switch q.Action {
-	case "snapshot", "wait", "debug.status", "debug.console", "debug.network", "detach", "debug.stop":
-		if p.ReadOnly && q.Activate {
-			return denied(noAccess)
+	case "snapshot", "wait", "detach", "debug.stop":
+	case "debug.status", "debug.console", "debug.network", "debug.request":
+		if n >= 4 {
+			return hint(h, n)
 		}
-	case "debug.request":
-		var arg map[string]any
-		if json.Unmarshal(q.Input, &arg) != nil || arg == nil {
-			return denied(noAccess)
+	case "eval", "screenshot":
+		if n > 2 {
+			return hint(h, n)
 		}
-		arg["body"] = false
-		arg["headersOnly"] = true
-		q.Input, e = json.Marshal(arg)
-		if e != nil {
-			return denied(noAccess)
-		}
-	case "debug.start", "debug.clear", "scroll", "click", "hover", "fill", "press", "select", "dialog":
-		if p.ReadOnly {
-			return denied(noAccess)
+	case "debug.start", "debug.clear", "scroll", "type", "click", "hover", "fill", "press", "select", "dialog":
+		if n >= 4 {
+			return hint(h, n)
 		}
 	case "navigate":
 		var a struct{ Action, URL string }
-		if p.ReadOnly || json.Unmarshal(q.Input, &a) != nil || (a.Action != "reload" && (a.Action != "goto" || !p.allowed(hostname(a.URL)))) {
+		if n >= 4 || json.Unmarshal(q.Input, &a) != nil || (a.Action != "reload" && (a.Action != "goto" || p.Level(hostname(a.URL)) >= 4)) {
 			return denied(noAccess)
 		}
-	case "eval", "screenshot":
-		elevated = true
-		if !p.full(h) {
-			return denied("Requires a temporary site grant in Privacy.bat")
+	case "upload":
+		if n != 1 {
+			return denied("Requires level 1")
 		}
 	default:
 		return denied(noAccess)
 	}
-	r, e := g.BridgeCaller.Page(ctx, q)
+	// 先按记录中的实际目的地和来源检查权限，避免跨域请求继承标签页的宽松规则。
+	var r control.CallResult
+	if q.Action == "debug.request" {
+		var a struct {
+			ID   int64 `json:"id"`
+			Body bool  `json:"body"`
+		}
+		if json.Unmarshal(q.Input, &a) != nil || a.ID <= 0 {
+			return denied(noAccess)
+		}
+		probe := q
+		probe.Input = json.RawMessage(fmt.Sprintf(`{"id":%d,"headersOnly":true}`, a.ID))
+		meta, err := g.BridgeCaller.Page(ctx, probe)
+		if err != nil || !meta.OK {
+			return p.finish(meta, err, false)
+		}
+		var m struct{ URL, PageURL, FrameURL string }
+		if json.Unmarshal(meta.Result, &m) != nil || m.URL == "" {
+			return denied(noAccess)
+		}
+		for _, u := range []string{m.URL, m.PageURL, m.FrameURL} {
+			if u != "" {
+				n = max(n, p.Level(hostname(u)))
+			}
+		}
+		if n >= 4 {
+			return denied(noAccess)
+		}
+		if n == 3 {
+			r = meta
+		}
+	}
+	if !r.OK {
+		r, e = g.BridgeCaller.Page(ctx, q)
+	}
 	if e == nil && r.OK && q.Action != "detach" && q.Action != "debug.stop" {
 		after, err := LoadPolicy(g.path)
-		if err != nil || !after.allowed(h) || (elevated && !after.full(h)) || g.tab(ctx, q) != h {
+		if err != nil || after.Level(h) > n || g.tab(ctx, q) != h {
 			return denied("Site or permission changed. Result withheld.")
 		}
 		p = after
 	}
+	p.level = n
 	return p.finish(r, e, q.Action == "screenshot")
 }

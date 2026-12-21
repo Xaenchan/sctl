@@ -1,4 +1,4 @@
-// privacy_filter.go v1.0.0 — 只处理 MCP 返回值，不改写浏览器或用户脚本。
+// privacy_filter.go v1.2.0 — 只处理 MCP 返回值，不改写浏览器或用户脚本。
 package mcpserver
 
 import (
@@ -21,9 +21,15 @@ var (
 const mask = "[redacted]"
 
 func (p Policy) clean(s string) string {
+	if p.level == 1 {
+		return s
+	}
 	s = links.ReplaceAllStringFunc(s, func(raw string) string {
 		if !p.allowed(hostname(raw)) {
 			return "[hidden URL]"
+		}
+		if p.level == 2 {
+			return privateParam.ReplaceAllString(raw, "$1[redacted]")
 		}
 		if i := strings.IndexAny(raw, "?#"); i >= 0 {
 			return raw[:i]
@@ -38,6 +44,7 @@ func (p Policy) clean(s string) string {
 	}
 	return s
 }
+func (p Policy) filterBody(doc any) (any, bool) { p.insideBody = true; return p.filter(doc, false) }
 func (p Policy) filter(v any, image bool) (any, bool) {
 	switch x := v.(type) {
 	case []any:
@@ -49,6 +56,26 @@ func (p Policy) filter(v any, image bool) (any, bool) {
 		}
 		return out, true
 	case map[string]any:
+		// 在遍历字段之前确定整条记录的级别，避免依赖 Go map 的迭代顺序。
+		for _, k := range []string{"url", "frameUrl", "pageUrl", "partitionTopLevelSite"} {
+			if raw, ok := x[k].(string); ok && raw != "" {
+				n := p.Level(hostname(raw))
+				if n == 5 || (n >= 4 && (x["pageUrl"] != nil || x["domain"] != nil)) {
+					return nil, false
+				}
+				if p.level != 0 {
+					p.level = max(p.level, n)
+				}
+			}
+		}
+		if d, ok := x["domain"].(string); ok && x["value"] != nil {
+			n := p.Level(strings.TrimPrefix(strings.ToLower(d), "."))
+			if n > 2 {
+				return nil, false
+			}
+			p.level = max(p.level, n)
+		}
+
 		if _, tab := x["tabId"]; tab {
 			if _, title := x["title"]; title {
 				raw, _ := x["url"].(string)
@@ -73,12 +100,58 @@ func (p Policy) filter(v any, image bool) (any, bool) {
 				if s != "" && !p.allowed(hostname(s)) {
 					return nil, false
 				}
-			case "requestbody", "responsebody", "postdata", "remoteaddress", "cookies", "headers":
+			case "value":
+				if name, ok := x["name"].(string); ok && p.level != 1 && (secretField.MatchString(name) || sensitiveCookie.MatchString(name) || (x["domain"] != nil && x["httpOnly"] == true)) {
+					out[k] = mask
+					continue
+				}
+			case "requestbody", "responsebody":
+				if p.level == 1 || p.level == 2 {
+					if fields, ok := item.(map[string]any); ok && fields["base64Encoded"] == true && p.level == 2 {
+						out[k] = mask
+						continue
+					}
+					if value, ok := p.filter(item, false); ok {
+						out[k] = value
+					}
+				}
+				continue
+			case "body":
+				if !p.insideBody && p.level == 2 && len(s) > 0 && (strings.HasPrefix(strings.TrimSpace(s), "{") || strings.HasPrefix(strings.TrimSpace(s), "[")) {
+					var doc any
+					dec := json.NewDecoder(strings.NewReader(s))
+					dec.UseNumber()
+					if json.Valid([]byte(s)) && dec.Decode(&doc) == nil {
+						clean, _ := p.filterBody(doc)
+						b, err := json.Marshal(clean)
+						if err == nil {
+							out[k] = string(b)
+						}
+						continue
+					}
+				}
+			case "postdata", "remoteaddress", "cookies", "headers":
+				if p.level == 1 {
+					out[k] = item
+				}
+
 				continue
 			case "requestheaders", "responseheaders":
 				safe := map[string]any{}
 				fields, _ := item.(map[string]any)
 				for name, value := range fields {
+					if p.level == 1 {
+						safe[name] = value
+						continue
+					}
+					if p.level == 2 {
+						if !secretField.MatchString(name) && !sensitiveCookie.MatchString(name) {
+							if val, ok := value.(string); ok {
+								safe[name] = p.clean(val)
+							}
+						}
+						continue
+					}
 					switch strings.ToLower(name) {
 					case "content-type", "content-length", "content-encoding", "cache-control", "accept", "accept-encoding", "vary":
 						if val, ok := value.(string); ok {
@@ -94,7 +167,7 @@ func (p Policy) filter(v any, image bool) (any, bool) {
 					continue
 				}
 			}
-			if secretField.MatchString(k) {
+			if p.level != 1 && (secretField.MatchString(k) || (p.insideBody && sensitiveCookie.MatchString(k))) {
 				continue
 			}
 			if value, ok := p.filter(item, false); ok {
@@ -137,3 +210,6 @@ func (p Policy) finish(r control.CallResult, e error, image bool) (control.CallR
 }
 
 var safeCode = regexp.MustCompile(`^[A-Z_]{1,48}$`)
+
+var sensitiveCookie = regexp.MustCompile(`(?i)(?:auth|session|signature|credential|(?:^|[-_])(?:sid|sess|jwt|sig|key|csrf)(?:$|[-_])|^__secure-|^__host-)`)
+var privateParam = regexp.MustCompile(`(?i)([?&#](?:[a-z0-9_-]*(?:token|signature|secret|password|credential|api[_-]?key)|code|key|sig|auth|sid|session)=)[^&#\s]*`)

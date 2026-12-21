@@ -52,12 +52,12 @@ func TestPrivacyBoundary(t *testing.T) {
 	}
 	p.Until = 1
 	save()
-	if page(5, "eval") || !page(5, "debug.network") {
+	if !page(5, "eval") || !page(5, "screenshot") || !page(5, "debug.network") {
 		t.Fatal("expiry")
 	}
 	p.ReadOnly = true
 	save()
-	if page(5, "click") || call("scripts.toggle.request", `{"uuid":"ok"}`).OK {
+	if page(5, "eval") || page(5, "click") || call("scripts.toggle.request", `{"uuid":"ok"}`).OK {
 		t.Fatal("read only")
 	}
 	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
@@ -79,5 +79,92 @@ func TestFilter(t *testing.T) {
 	}
 	if matches("badexample.org", "*.example.org") || matches("example.org", "*.example.org") || !matches("a.b.example.org", "*.example.org") {
 		t.Fatal("host boundary")
+	}
+}
+
+func TestIndependentSiteExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sctl-privacy.json")
+	p := Policy{Version: 1, Blocked: []string{"private.example.org"}, Grants: map[string]Expiry{"*.example.org": -1, "expired.test": 1, "live.test": Expiry(time.Now().Unix() + 600)}}
+	if err := SavePolicy(path, p); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadPolicy(path)
+	if err != nil || loaded.Level("a.example.org") != 2 || loaded.Level("private.example.org") != 5 || loaded.Level("expired.test") != 2 || loaded.Level("live.test") != 2 {
+		t.Fatal(err, loaded)
+	}
+}
+
+func TestSiteLevels(t *testing.T) {
+	p := Policy{Version: 2, Sites: map[string]SiteRule{"*.example.org": {3, -1}, "app.example.org": {1, -1}, "expired.org": {5, 1}}}
+	if err := p.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Level("app.example.org") != 1 || p.Level("other.example.org") != 3 || p.Level("expired.org") != 2 {
+		t.Fatal("specificity or expiry")
+	}
+	p.Sites["*"] = SiteRule{5, -1}
+	if p.Level("app.example.org") != 5 {
+		t.Fatal("block must win")
+	}
+}
+func TestBodyAndCookieRedaction(t *testing.T) {
+	p := Policy{Version: 2, level: 2}
+	r, _ := p.finish(control.CallResult{OK: true, Result: json.RawMessage(`{"items":[{"name":"sid","domain":"test.org","value":"hidden"},{"name":"theme","domain":"test.org","value":"dark"}],"responseBody":{"body":"{\"access_token\":\"hidden\",\"count\":42}"},"requestHeaders":{"Authorization":"hidden","X-Trace":"ok"}}`)}, nil, false)
+	s := string(r.Result)
+	if !r.OK || strings.Contains(s, "hidden") || !strings.Contains(s, "dark") || !strings.Contains(s, "42") || !strings.Contains(s, "X-Trace") {
+		t.Fatal(s)
+	}
+}
+
+type privacyFixture struct {
+	*fakeCaller
+	destination string
+	bodies      int
+}
+
+func (f *privacyFixture) Page(_ context.Context, q control.PageRequest) (control.CallResult, error) {
+	if q.Action != "debug.request" {
+		return control.CallResult{OK: true, Result: json.RawMessage(`{}`)}, nil
+	}
+	var arg struct{ HeadersOnly bool }
+	if err := json.Unmarshal(q.Input, &arg); err != nil {
+		return control.CallResult{}, err
+	}
+	if !arg.HeadersOnly {
+		f.bodies++
+	}
+	b, err := json.Marshal(map[string]string{"url": "https://" + f.destination, "pageUrl": "https://app.test"})
+	return control.CallResult{OK: true, Result: b}, err
+}
+func TestNetworkDestinationAndPageLevels(t *testing.T) {
+	f := &privacyFixture{fakeCaller: &fakeCaller{result: control.CallResult{OK: true, Result: json.RawMessage(`{"tabs":[{"tabId":2,"url":"https://app.test"}]}`)}}}
+	path := filepath.Join(t.TempDir(), "policy.json")
+	g := Private(f, path)
+	id := 2
+	page := func(action string) bool {
+		r, _ := g.Page(context.Background(), control.PageRequest{TabID: &id, Action: action, Input: json.RawMessage(`{"id":1,"body":true}`)})
+		return r.OK
+	}
+	for level := 1; level <= 5; level++ {
+		p := Policy{Version: 2, Sites: map[string]SiteRule{"app.test": {level, -1}, "blocked.test": {5, -1}, "limited.test": {3, -1}}}
+		if err := SavePolicy(path, p); err != nil {
+			t.Fatal(err)
+		}
+		if page("snapshot") != (level <= 4) || page("click") != (level <= 3) || page("screenshot") != (level <= 2) || page("eval") != (level <= 2) {
+			t.Fatal(level)
+		}
+		f.bodies = 0
+		f.destination = "blocked.test"
+		if page("debug.request") || f.bodies != 0 {
+			t.Fatal("blocked body", level)
+		}
+		f.destination = "limited.test"
+		if page("debug.request") != (level <= 3) || f.bodies != 0 {
+			t.Fatal("limited body", level)
+		}
+		f.destination = "app.test"
+		if page("debug.request") != (level <= 3) || (f.bodies == 1) != (level <= 2) {
+			t.Fatal("normal body", level)
+		}
 	}
 }

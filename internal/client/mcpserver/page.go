@@ -287,9 +287,11 @@ func registerPageTool(srv *mcp.Server, td pageToolDef, caller BridgeCaller) {
 	if _, private := caller.(*privateCaller); private {
 		switch td.action {
 		case "debug.request":
-			td.description = "Return a request summary and selected safe headers for a network record ID. Both bodies are disabled regardless of body flag."
-		case "eval", "screenshot":
-			td.description = "Requires a temporary local site grant. " + td.description
+			td.description = "Levels 1-2 support request data and body=true for response text. Level 3 returns selected headers only."
+		case "eval":
+			td.description = "JavaScript inspection is enabled by default. Use an explicit tabId. " + td.description
+		case "screenshot":
+			td.description = "Allowed at levels 1 and 2. At higher levels use page_snapshot. " + td.description
 		}
 		td.description = "Privacy mode requires an explicit tabId from tabs_list. " + td.description
 	}
