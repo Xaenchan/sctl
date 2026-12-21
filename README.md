@@ -15,6 +15,24 @@ automation, debugging, and raw CDP run immediately, by design; only deleting boo
 wait for approval, and other destructive commands need `--yes`.
 Read [`docs/threat-model.md`](./docs/threat-model.md) before exposing sctl to anything you do not trust.
 
+## Xaenchan's privacy fork
+
+This is an independently maintained fork of [scriptscat/sctl](https://github.com/scriptscat/sctl).
+Fork-specific changes are maintained by [Xaenchan](https://github.com/Xaenchan). Upstream authors and
+licensing are preserved.
+
+The fork adds local, configurable privacy controls for `sctl mcp` (including AI clients connected through
+an OpenAI tunnel): website blocking, protected userscripts, secret redaction, headers-only network details,
+read-only mode and temporary JavaScript/screenshot access. The ordinary local CLI retains upstream behavior.
+
+- **Setup and configuration:** [Privacy configuration and installation](./docs/fork-privacy.md#setup).
+- **Maintenance:** [Fork changes, source map, limitations and upstream updates](./docs/fork-privacy.md).
+- **Legacy Windows:** [Windows 8.1 build instructions](./docs/fork-privacy.md#legacy-windows-build).
+
+The upstream feature list and installers below describe the original project's capabilities. To use the privacy
+fork, build this repository and install its policy file alongside the executable. The upstream installers and
+Homebrew formula install the original sctl without these protections.
+
 ## Features
 
 - **ScriptCat userscripts** — list, read metadata and source (line windows, search), install, edit by content

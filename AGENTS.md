@@ -30,6 +30,10 @@ This file is the entry point for AI coding agents and contributors working on sc
 > [`docs/doc-maintenance.md`](./docs/doc-maintenance.md)** — ownership rules and truth discipline
 > (*if you can't `git grep` it on this branch, don't write it down*).
 
+> **Fork-specific maintenance:** Read [the privacy fork guide](./docs/fork-privacy.md) before modifying MCP
+> tools, page/debug routing, the privacy menu, or integrating upstream updates. It records the fork-only
+> policy boundary, regression checks and known limitations. The upstream architectural rules below still apply.
+
 ## Project Overview
 
 sctl is ScriptCat's local control tool: a bridge daemon, an MCP server, and script management commands,

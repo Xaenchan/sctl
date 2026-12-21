@@ -13,6 +13,10 @@ AI client ── stdio MCP ──▶ sctl mcp ── local control API ──▶
 The process model is described in [architecture.md](./architecture.md). This document owns the end-user
 installation and setup workflow and the MCP tool reference; the command-line reference is [cli.md](./cli.md).
 
+> **Xaenchan fork:** The reference below describes upstream MCP capabilities. This fork applies additional
+> local authorization and redaction before returning MCP results. See [fork privacy](./fork-privacy.md) for
+> setup, the allowed actions and restrictions. Upstream installers do not install the fork.
+
 ## 1. Install sctl
 
 Install the latest release on macOS or Linux with one command:

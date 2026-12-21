@@ -13,6 +13,9 @@ userscripts. A background daemon (`sctl serve`) relays every command to two brow
 
 Every command is `sctl <group> <verb>`. This skill uses the command line only, not the MCP server.
 
+On Xaenchan's fork, `sctl privacy` configures the MCP client only. Do not use the CLI to bypass a
+privacy denial from MCP. The owner manages the policy locally; see [fork privacy](../../docs/fork-privacy.md).
+
 ## You are a guest in the user's browser
 
 This is not a throwaway test browser. Whatever you do happens in the user's real session, in front of them, as them.

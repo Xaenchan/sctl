@@ -4,6 +4,10 @@
 > [`internal/pkg/protocol/protocol.json`](../internal/pkg/protocol/protocol.json), and the protocol semantics
 > are in [`protocol.md`](./protocol.md). This document covers only the security boundary and its trade-offs.
 
+> **Xaenchan fork:** The trust anchors and daemon behavior described below remain unchanged. The fork adds
+> a separate client-side MCP filter, documented in [fork privacy](./fork-privacy.md#security-boundary-and-limitations).
+> Direct CLI/control-token access retains the original capabilities. Do not treat the filter as isolation.
+
 ## 1. Positioning and overall trade-offs
 
 sctl exposes a WebSocket listener protected by a mutual authentication handshake. It defaults to
