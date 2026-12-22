@@ -1,4 +1,4 @@
-// privacy.go v1.3.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
+// privacy.go v1.5.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
 package mcpserver
 
 import (
@@ -15,26 +15,28 @@ import (
 	"time"
 
 	"github.com/scriptscat/sctl/internal/client/control"
+	"github.com/scriptscat/sctl/internal/pkg/protocol"
 )
 
 // Policy 仅由本机管理；站点规则覆盖默认级别，但不能解除匹配的禁止规则。
 type Policy struct {
-	DefaultLevel        int                 `json:"defaultLevel"`
-	DefaultGrantMinutes int                 `json:"defaultGrantMinutes"`
-	ScriptAccess        string              `json:"scriptAccess"`
-	Sites               map[string]SiteRule `json:"sites"`
-	level               int
-	insideBody          bool
-	Version             int               `json:"version"`
-	ReadOnly            bool              `json:"readOnly"`
-	Blocked             []string          `json:"blocked,omitempty"`
-	Protected           []string          `json:"protected"`
-	Patterns            []string          `json:"patterns"`
-	Grants              map[string]Expiry `json:"grants,omitempty"`
-	RequireEvalGrant    bool              `json:"requireEvalGrant,omitempty"`
-	Scope               string            `json:"scope,omitempty"`
-	Until               int64             `json:"until,omitempty"`
-	rules               []*regexp.Regexp
+	UnrestrictedBrowserTools bool                `json:"unrestrictedBrowserTools"`
+	DefaultLevel             int                 `json:"defaultLevel"`
+	DefaultGrantMinutes      int                 `json:"defaultGrantMinutes"`
+	ScriptAccess             string              `json:"scriptAccess"`
+	Sites                    map[string]SiteRule `json:"sites"`
+	level                    int
+	insideBody               bool
+	Version                  int               `json:"version"`
+	ReadOnly                 bool              `json:"readOnly"`
+	Blocked                  []string          `json:"blocked,omitempty"`
+	Protected                []string          `json:"protected"`
+	Patterns                 []string          `json:"patterns"`
+	Grants                   map[string]Expiry `json:"grants,omitempty"`
+	RequireEvalGrant         bool              `json:"requireEvalGrant,omitempty"`
+	Scope                    string            `json:"scope,omitempty"`
+	Until                    int64             `json:"until,omitempty"`
+	rules                    []*regexp.Regexp
 }
 
 // Expiry 使用绝对时间，避免每次重读文件时重置倒计时。-1 表示永久。
@@ -262,6 +264,33 @@ func (p Policy) unrestricted() bool {
 	return true
 }
 
+// 浏览器全局工具不能可靠限定来源；本机所有者可选择仅靠客户端遵守站点规则。
+// 全局只读和全局禁止仍然优先。
+func (p Policy) browserOverride() bool {
+	return p.UnrestrictedBrowserTools && !p.ReadOnly && p.Level("*") < 5
+}
+
+// 只放行已公开的浏览器方法；脚本方法和已有站点检查不受影响。
+func (p Policy) advisoryBrowserCall(action, rawURL string) bool {
+	if !p.browserOverride() {
+		return false
+	}
+	switch action {
+	case "tabs.list", "tabs.open", "cookies.get", "cookies.set", "cookies.remove":
+		return false
+	case "cookies.list":
+		if rawURL != "" {
+			return false
+		}
+	}
+	proto, err := protocol.Load()
+	if err != nil {
+		return false
+	}
+	a, ok := proto.Actions[action]
+	return ok && a.Peer == protocol.PeerBrowser && !a.Internal
+}
+
 // 默认禁止与显式全局禁止不同：前者允许站点例外，后者不能覆盖。
 func (p Policy) canDiscover() bool {
 	if p.Level("*") < 5 {
@@ -306,10 +335,20 @@ func (p Policy) callLevel(action, host string) int {
 }
 
 func (p Policy) hint(h string, n int) (control.CallResult, error) {
-	if !validHost(h) || n == 5 {
+	return p.requireLevel(h, n, 2)
+}
+
+func (p Policy) requireLevel(h string, n, required int) (control.CallResult, error) {
+	if !validHost(h) {
 		return denied("Blocked. Ask the owner to review local privacy rules.")
 	}
-	return denied(fmt.Sprintf("Level %d. Ask the owner to run locally: sctl privacy set %s=2:%d", n, h, p.DefaultGrantMinutes))
+	if n == 5 {
+		return denied(fmt.Sprintf("Site %s is blocked. Ask the owner to review the matching block or default level before granting access.", h))
+	}
+	if p.ReadOnly && required < 4 {
+		return denied("Global read-only is enabled. Ask the owner to review it; a site grant cannot override it.")
+	}
+	return denied(fmt.Sprintf("Level %d. Ask the owner to run locally: sctl privacy set %s=%d:%d", n, h, required, p.DefaultGrantMinutes))
 }
 func (p Policy) protected(id string) bool {
 	for _, s := range p.Protected {
@@ -323,20 +362,24 @@ func (p Policy) protected(id string) bool {
 type privateCaller struct {
 	BridgeCaller
 	path string
+	// Metadata is fixed for the lifetime of a server; requests still load the live policy.
+	quiet bool
 }
 
 // Private 在 MCP 转发之前检查请求，在构造文本和结构化结果之前过滤回复。
-func Private(c BridgeCaller, path string) BridgeCaller { return &privateCaller{c, path} }
+func Private(c BridgeCaller, path string) BridgeCaller {
+	return &privateCaller{BridgeCaller: c, path: path}
+}
 func denied(msg string) (control.CallResult, error) {
 	return control.CallResult{Error: &control.CallError{Code: "PRIVACY", Message: msg}}, nil
 }
 
-const noAccess = "Blocked by local sctl privacy policy"
+const noAccess = "Blocked by local sctl privacy policy. Ask the owner to review permissions; reconnect MCP if the policy changed."
 const badConfig = "Check sctl-privacy.json beside sctl.exe"
 
 func (g *privateCaller) CDP(ctx context.Context, path string, q control.CDPRequest) (control.CallResult, error) {
 	p, err := LoadPolicy(g.path)
-	if err == nil && p.unrestricted() {
+	if err == nil && (p.unrestricted() || (!g.quiet && p.browserOverride())) {
 		return g.BridgeCaller.CDP(ctx, path, q)
 	}
 	return denied(noAccess)
@@ -375,6 +418,13 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		return denied(noAccess)
 	}
 	host := hostname(x.URL)
+	if !g.quiet && p.advisoryBrowserCall(a, x.URL) {
+		// 明确 URL 的新操作仍按目标站点限制；无法限定的操作由客户端遵守策略。
+		if x.URL != "" && p.Level(host) != 1 {
+			return p.requireLevel(host, p.Level(host), 1)
+		}
+		return g.BridgeCaller.Call(ctx, a, t, in, pending)
+	}
 	p.level = p.callLevel(a, host)
 	if p.level == 5 {
 		return denied(noAccess)
@@ -386,10 +436,14 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		}
 		p.level = p.Level(host)
 		if p.level > 2 {
-			return p.hint(host, p.level)
+			required := 2
+			if a == "cookies.set" || a == "cookies.remove" {
+				required = 1
+			}
+			return p.requireLevel(host, p.level, required)
 		}
 		if p.level != 1 && (a == "cookies.set" || a == "cookies.remove") {
-			return denied("Cookie writes require site level 1.")
+			return p.requireLevel(host, p.level, 1)
 		}
 	case "tabs.list", "scripts.list":
 	case "scripts.metadata.get", "scripts.source.get", "scripts.source.grep", "scripts.logs":
@@ -406,7 +460,7 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		}
 	case "tabs.open":
 		if p.Level(host) >= 4 {
-			return denied(noAccess)
+			return p.requireLevel(host, p.Level(host), 3)
 		}
 	default:
 		return denied(noAccess)
@@ -469,13 +523,13 @@ func (g *privateCaller) Page(ctx context.Context, q control.PageRequest) (contro
 		return p.hint(h, n)
 	}
 	if n >= 4 && q.Activate {
-		return p.hint(h, n)
+		return p.requireLevel(h, n, 3)
 	}
 	switch q.Action {
 	case "snapshot", "wait", "detach", "debug.stop":
 	case "debug.status", "debug.console", "debug.network", "debug.request":
 		if n >= 4 {
-			return p.hint(h, n)
+			return p.requireLevel(h, n, 3)
 		}
 	case "eval", "screenshot":
 		if n > 2 {
@@ -483,7 +537,7 @@ func (g *privateCaller) Page(ctx context.Context, q control.PageRequest) (contro
 		}
 	case "debug.start", "debug.clear", "scroll", "type", "click", "hover", "fill", "press", "select", "dialog":
 		if n >= 4 {
-			return p.hint(h, n)
+			return p.requireLevel(h, n, 3)
 		}
 	case "navigate":
 		var a struct{ Action, URL string }
@@ -492,7 +546,14 @@ func (g *privateCaller) Page(ctx context.Context, q control.PageRequest) (contro
 		}
 	case "upload":
 		if n != 1 {
-			return denied("Requires level 1")
+			return p.requireLevel(h, n, 1)
+		}
+	case "cdp.send":
+		if g.quiet || !p.browserOverride() {
+			return denied("Raw CDP requires unrestricted browser tools. Ask the owner to review local privacy settings and reconnect MCP if they changed.")
+		}
+		if n != 1 {
+			return p.requireLevel(h, n, 1)
 		}
 	default:
 		return denied(noAccess)

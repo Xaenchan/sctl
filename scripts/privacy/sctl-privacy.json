@@ -1,6 +1,7 @@
 {
   "version": 2,
   "defaultLevel": 2,
+  "unrestrictedBrowserTools": false,
   "defaultGrantMinutes": 30,
   "scriptAccess": "inherit",
   "sites": {

@@ -284,7 +284,7 @@ func schemaWithPageTarget(td pageToolDef) string {
 }
 
 func registerPageTool(srv *mcp.Server, td pageToolDef, caller BridgeCaller) {
-	if _, private := caller.(*privateCaller); private {
+	if guidedPrivacy(caller) {
 		switch td.action {
 		case "debug.request":
 			td.description = "Levels 1-2 support request data and body=true for response text. Level 3 returns selected headers only."
@@ -297,7 +297,7 @@ func registerPageTool(srv *mcp.Server, td pageToolDef, caller BridgeCaller) {
 	}
 	inputSchema := schemaWithPageTarget(td)
 	schema := compileInputSchema(td.name, inputSchema)
-	tool := &mcp.Tool{Name: td.name, Description: td.description, InputSchema: json.RawMessage(inputSchema)}
+	tool := &mcp.Tool{Name: td.name, Description: privacyDescription(caller, td.description), InputSchema: json.RawMessage(inputSchema)}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		defaultArguments(req)
 		if err := validateArguments(td.name, schema, req.Params.Arguments); err != nil {

@@ -1,4 +1,4 @@
-// privacy.go v1.3.0 — 仅本机交互式菜单，不注册 MCP 工具。
+// privacy.go v1.5.0 — 仅本机交互式菜单，不注册 MCP 工具。
 package cli
 
 import (
@@ -60,7 +60,7 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 		}
 		return strings.TrimSpace(scan.Text())
 	}
-	fmt.Fprintln(out, "sctl Privacy 1.3.0   |   MCP only\n"+path)
+	fmt.Fprintln(out, "sctl Privacy 1.5.0   |   MCP only\n"+path)
 	for !closed {
 		p, err := mcpserver.LoadPolicy(path)
 		if err != nil {
@@ -103,7 +103,8 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 			fmt.Fprintln(out, "Effective level:", p.Level(strings.ToLower(h)))
 			continue
 		case "7":
-			fmt.Fprintln(out, "defaultLevel=1-5 | defaultGrantMinutes=1-90000 or -1 | scriptAccess=inherit/read-only/blocked")
+			fmt.Fprintln(out, "defaultLevel=1-5 | defaultGrantMinutes=1-90000 or -1 | scriptAccess=inherit/read-only/blocked | unrestrictedBrowserTools=true/false")
+			fmt.Fprintln(out, "Warning: unrestricted browser tools may bypass site rules; direct scoped tools still enforce them.")
 			line := ask("Setting=value (one or more; Enter to cancel): ")
 			if line == "" {
 				continue
@@ -162,6 +163,15 @@ func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 					return errors.New("defaultGrantMinutes must be 1-90000 or -1")
 				}
 				p.DefaultGrantMinutes = n
+			case "unrestrictedBrowserTools":
+				switch value {
+				case "true":
+					p.UnrestrictedBrowserTools = true
+				case "false":
+					p.UnrestrictedBrowserTools = false
+				default:
+					return errors.New("unrestrictedBrowserTools must be true or false")
+				}
 			case "scriptAccess":
 				switch value {
 				case "inherit", "read-only", "blocked":
@@ -244,6 +254,7 @@ func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 func showGrants(out io.Writer, p mcpserver.Policy) {
 	fmt.Fprintf(out, "Default level %d | Effective global level %d | Read-only %t\n", p.DefaultLevel, p.Level("*"), p.ReadOnly)
 	fmt.Fprintf(out, "Default grant minutes %d | Script access %s\n", p.DefaultGrantMinutes, p.ScriptAccess)
+	fmt.Fprintf(out, "Unrestricted browser tools %t (site rules advisory for unscoped tools)\n", p.UnrestrictedBrowserTools)
 	hosts := []string{}
 	for h := range p.Sites {
 		hosts = append(hosts, h)

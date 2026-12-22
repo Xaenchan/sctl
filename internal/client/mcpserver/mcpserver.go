@@ -52,7 +52,15 @@ type Deps struct {
 // debug_* 调试工具、cdp_* 原始 CDP 工具以及 browsers_list。方法是否是浏览器方法、是否汇总多实例、是否等待人工决定,都取自 protocol.json 的 peer、mergeField 与
 // blocking,不按方法名推断。
 func New(d Deps) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: d.Name, Version: d.Version}, &mcp.ServerOptions{})
+	d.Caller = privacySession(d.Caller)
+	opts := &mcp.ServerOptions{}
+	if guidedPrivacy(d.Caller) {
+		opts.Instructions = privacyGuidance
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: d.Name, Version: d.Version}, opts)
+	if p, ok := d.Caller.(*privateCaller); ok && !p.quiet {
+		registerPrivacyPermissions(srv, p)
+	}
 	for _, td := range toolDefs {
 		action, ok := d.Proto.Actions[td.action]
 		// 内部方法(原始 CDP 中转)只给 daemon 内的组件用,不直接交给 agent。
@@ -155,7 +163,7 @@ func registerTool(srv *mcp.Server, td toolDef, action protocol.Action, caller Br
 	schema := compileInputSchema(td.name, td.inputSchema)
 	tool := &mcp.Tool{
 		Name:        td.name,
-		Description: td.description,
+		Description: privacyDescription(caller, td.description),
 		InputSchema: json.RawMessage(td.inputSchema),
 	}
 	browserMethod := action.Peer == protocol.PeerBrowser
@@ -220,7 +228,7 @@ func registerBrowsersListTool(srv *mcp.Server, caller BridgeCaller) {
 	schema := compileInputSchema(toolName, schemaEmpty)
 	tool := &mcp.Tool{
 		Name:        toolName,
-		Description: toolDescription,
+		Description: privacyDescription(caller, toolDescription),
 		InputSchema: json.RawMessage(schemaEmpty),
 	}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -75,7 +75,7 @@ var schemaCDPEndpoint = `{"type":"object","properties":{"browser":{"type":"strin
 
 func registerCDPEndpointTool(srv *mcp.Server, td cdpEndpointToolDef, caller BridgeCaller) {
 	schema := compileInputSchema(td.name, schemaCDPEndpoint)
-	tool := &mcp.Tool{Name: td.name, Description: td.description, InputSchema: json.RawMessage(schemaCDPEndpoint)}
+	tool := &mcp.Tool{Name: td.name, Description: privacyDescription(caller, td.description), InputSchema: json.RawMessage(schemaCDPEndpoint)}
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		defaultArguments(req)
 		if err := validateArguments(td.name, schema, req.Params.Arguments); err != nil {

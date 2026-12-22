@@ -31,6 +31,10 @@ For example, `sctl privacy set app.example.org=1:30 *.example.net=5:-1` opens th
 30 minutes and blocks subdomains of the second indefinitely.
 Configure the fallback level, default grant duration and independent script-access restriction with
 `sctl privacy settings` or menu option 7; see [general settings](./docs/fork-privacy.md#general-settings).
+Optional [unrestricted browser tools](./docs/fork-privacy.md#unrestricted-browser-tools-optional)
+remove browser-wide restrictions and provide advisory permission instructions to the AI. Disabled by default. A fully
+open configuration also enables [transparent unrestricted mode](./docs/fork-privacy.md#transparent-unrestricted-mode),
+with upstream MCP metadata and no fork-specific instructions.
 
 - **Setup and configuration:** [Privacy configuration and installation](./docs/fork-privacy.md#setup).
 - **Maintenance:** [Fork changes, source map, limitations and upstream updates](./docs/fork-privacy.md).

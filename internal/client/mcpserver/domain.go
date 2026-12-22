@@ -339,9 +339,10 @@ func registerDomainTool(srv *mcp.Server, dt domainTool, proto *protocol.Protocol
 		Description: domainDescription(dt, proto),
 		InputSchema: json.RawMessage(inputSchema),
 	}
-	if _, private := caller.(*privateCaller); private && dt.name == "cookies" {
-		tool.Description = "Use list or get with an explicit HTTP(S) url. Level 2 masks sensitive cookies. Writes require level 1."
+	if guidedPrivacy(caller) && dt.name == "cookies" {
+		tool.Description = "Prefer list or get with an explicit HTTP(S) url. Level 2 masks sensitive cookies. Site writes require level 1. Browser-wide cookie actions require unrestricted access. " + tool.Description
 	}
+	tool.Description = privacyDescription(caller, tool.Description)
 	srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		defaultArguments(req)
 		arguments, err := dropUnconfirmed(req.Params.Arguments)

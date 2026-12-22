@@ -219,3 +219,80 @@ func TestConfigurableDefaultsAndScriptAccess(t *testing.T) {
 		t.Fatal("script block affected page listing")
 	}
 }
+
+func TestUnrestrictedBrowserToolsPreserveScopedRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	p := Policy{Version: 2, DefaultLevel: 1, UnrestrictedBrowserTools: true, ScriptAccess: "blocked", Sites: map[string]SiteRule{"blocked.test": {5, -1}, "limited.test": {2, -1}}}
+	f := &fakeCaller{result: control.CallResult{OK: true, Result: json.RawMessage(`{"tabs":[{"tabId":1,"url":"https://ok.test/"},{"tabId":2,"url":"https://blocked.test/"},{"tabId":3,"url":"https://limited.test/"}]}`)}}
+	g := Private(f, path)
+	ctx := context.Background()
+	save := func() {
+		t.Helper()
+		if err := SavePolicy(path, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(a, in string) bool {
+		r, _ := g.Call(ctx, a, control.Target{}, json.RawMessage(in), nil)
+		return r.OK
+	}
+	page := func(id int) bool {
+		r, _ := g.Page(ctx, control.PageRequest{TabID: &id, Action: "cdp.send", Input: json.RawMessage(`{"method":"DOM.getDocument"}`)})
+		return r.OK
+	}
+	endpoint := func() bool { r, _ := g.CDP(ctx, control.PathCDPEndpoint, control.CDPRequest{}); return r.OK }
+	save()
+	if !call("windows.list", "{}") || !call("history.search", "{}") || !endpoint() || !page(1) {
+		t.Fatal("browser tools unavailable")
+	}
+	if page(2) || page(3) || call("tabs.open", `{"url":"https://blocked.test"}`) || call("cookies.list", `{"url":"https://blocked.test"}`) || call("scripts.list", "{}") || call("unknown.method", "{}") {
+		t.Fatal("scoped or script bypass")
+	}
+	p.ReadOnly = true
+	save()
+	if endpoint() || call("history.search", "{}") || page(1) {
+		t.Fatal("read-only override bypass")
+	}
+	p.ReadOnly = false
+	p.DefaultLevel = 5
+	save()
+	if endpoint() || call("history.search", "{}") {
+		t.Fatal("global block bypass")
+	}
+	p.DefaultLevel = 1
+	p.UnrestrictedBrowserTools = false
+	save()
+	if endpoint() || call("history.search", "{}") || page(1) {
+		t.Fatal("opt-in required")
+	}
+}
+
+func TestQuietSessionRequiresExplicitFullAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		update func(*Policy)
+	}{
+		{"default level 2", func(p *Policy) { p.DefaultLevel = 2 }},
+		{"override off", func(p *Policy) { p.UnrestrictedBrowserTools = false }},
+		{"read only", func(p *Policy) { p.ReadOnly = true }},
+		{"protected", func(p *Policy) { p.Protected = []string{"uuid"} }},
+		{"script read only", func(p *Policy) { p.ScriptAccess = "read-only" }},
+		{"script blocked", func(p *Policy) { p.ScriptAccess = "blocked" }},
+		{"level 2 site", func(p *Policy) { p.Sites["private.test"] = SiteRule{2, -1} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Policy{Version: 2, DefaultLevel: 1, UnrestrictedBrowserTools: true, Sites: map[string]SiteRule{}}
+			tc.update(&p)
+			path := filepath.Join(t.TempDir(), "policy.json")
+			if err := SavePolicy(path, p); err != nil {
+				t.Fatal(err)
+			}
+			if !guidedPrivacy(privacySession(Private(&fakeCaller{}, path))) {
+				t.Fatal("restricted policy hid guidance")
+			}
+		})
+	}
+	if !guidedPrivacy(privacySession(Private(&fakeCaller{}, filepath.Join(t.TempDir(), "missing.json")))) {
+		t.Fatal("missing policy hid guidance")
+	}
+}

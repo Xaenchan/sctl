@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -728,5 +729,75 @@ func TestScriptsToolsForwardTheOptionalScriptCatArgument(t *testing.T) {
 		So(caller.scriptCats, ShouldResemble, []string{"work", ""})
 		So(caller.browserParams, ShouldResemble, []string{"", ""})
 		So(string(caller.inputs[0]), ShouldEqual, `{"uuid":"u1"}`)
+	})
+}
+
+func TestPrivacyPermissionsShowsCurrentRulesWithoutSecrets(t *testing.T) {
+	Convey("privacy_permissions reads local settings on every call and never returns custom patterns", t, func() {
+		path := filepath.Join(t.TempDir(), "policy.json")
+		p := Policy{Version: 2, DefaultLevel: 1, UnrestrictedBrowserTools: true, Patterns: []string{"private-marker"}, Sites: map[string]SiteRule{"blocked.test": {5, -1}, "expired.test": {1, 1}}}
+		So(SavePolicy(path, p), ShouldBeNil)
+		f := &fakeCaller{}
+		s := connect(t, Deps{Name: "s", Version: "v0", Proto: loadProto(t), Caller: Private(f, path)}, nil)
+		ctx := context.Background()
+		list, err := s.ListTools(ctx, &mcp.ListToolsParams{})
+		So(err, ShouldBeNil)
+		for _, tool := range list.Tools {
+			if tool.Name == "cdp_endpoint" {
+				So(tool.Description, ShouldContainSubstring, "privacy_permissions")
+			}
+		}
+		check := func() string {
+			r, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "privacy_permissions", Arguments: map[string]any{}})
+			So(err, ShouldBeNil)
+			So(r.IsError, ShouldBeFalse)
+			return r.Content[0].(*mcp.TextContent).Text
+		}
+		raw := check()
+		So(raw, ShouldContainSubstring, `"browserOverrideActive":true`)
+		So(raw, ShouldContainSubstring, "blocked.test")
+		So(raw, ShouldNotContainSubstring, "expired.test")
+		So(raw, ShouldNotContainSubstring, "private-marker")
+		p.ReadOnly = true
+		So(SavePolicy(path, p), ShouldBeNil)
+		So(check(), ShouldContainSubstring, `"browserOverrideActive":false`)
+		So(f.actions, ShouldBeEmpty)
+	})
+}
+
+func TestFullAccessUsesUpstreamMCPMetadata(t *testing.T) {
+	Convey("Fully unrestricted policy exposes exactly the upstream tool definitions and no extra instructions", t, func() {
+		path := filepath.Join(t.TempDir(), "policy.json")
+		p := Policy{Version: 2, DefaultLevel: 1, UnrestrictedBrowserTools: true, Sites: map[string]SiteRule{"open.test": {1, -1}, "expired.test": {5, 1}}}
+		So(SavePolicy(path, p), ShouldBeNil)
+		f := &fakeCaller{result: control.CallResult{OK: true, Result: json.RawMessage(`{}`)}}
+		proto := loadProto(t)
+		raw := connect(t, Deps{Name: "s", Version: "v0", Proto: proto, Caller: f}, nil)
+		s := connect(t, Deps{Name: "s", Version: "v0", Proto: proto, Caller: Private(f, path)}, nil)
+		ctx := context.Background()
+		want, err := raw.ListTools(ctx, &mcp.ListToolsParams{})
+		So(err, ShouldBeNil)
+		got, err := s.ListTools(ctx, &mcp.ListToolsParams{})
+		So(err, ShouldBeNil)
+		So(got.Tools, ShouldResemble, want.Tools)
+		So(s.InitializeResult().Instructions, ShouldBeEmpty)
+		res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "history", Arguments: map[string]any{"action": "search"}})
+		So(err, ShouldBeNil)
+		So(res.IsError, ShouldBeFalse)
+		p.Sites["blocked.test"] = SiteRule{5, -1}
+		So(SavePolicy(path, p), ShouldBeNil)
+		res, err = s.CallTool(ctx, &mcp.CallToolParams{Name: "tabs_open", Arguments: map[string]any{"url": "https://blocked.test/"}})
+		So(err, ShouldBeNil)
+		So(res.IsError, ShouldBeTrue)
+		// Browser-wide advisory operations require a fresh session once rules
+		// have been added, since this session did not receive any privacy guidance.
+		res, err = s.CallTool(ctx, &mcp.CallToolParams{Name: "history", Arguments: map[string]any{"action": "search"}})
+		So(err, ShouldBeNil)
+		So(res.IsError, ShouldBeTrue)
+		s2 := connect(t, Deps{Name: "s", Version: "v0", Proto: proto, Caller: Private(f, path)}, nil)
+		So(s2.InitializeResult().Instructions, ShouldContainSubstring, "privacy_permissions")
+		restricted, err := s2.ListTools(ctx, &mcp.ListToolsParams{})
+		So(err, ShouldBeNil)
+		So(toolNames(restricted), ShouldContain, "privacy_permissions")
 	})
 }

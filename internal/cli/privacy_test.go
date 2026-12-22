@@ -37,3 +37,16 @@ func TestPrivacySettingsAndGrantDuration(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestUnrestrictedBrowserToolsSetting(t *testing.T) {
+	p := mcpserver.Policy{Version: 2}
+	if err := changeGrants(&p, "settings", []string{"unrestrictedBrowserTools=true"}); err != nil || !p.UnrestrictedBrowserTools {
+		t.Fatal(err, p)
+	}
+	if err := changeGrants(&p, "settings", []string{"unrestrictedBrowserTools=maybe"}); err == nil {
+		t.Fatal("invalid boolean accepted")
+	}
+	if err := changeGrants(&p, "settings", []string{"unrestrictedBrowserTools=false"}); err != nil || p.UnrestrictedBrowserTools {
+		t.Fatal(err, p)
+	}
+}

@@ -9,7 +9,7 @@
   [832530a](https://github.com/scriptscat/sctl/commit/832530a5929304bd70445a53024890c872f82fc8),
   retaining the newer daemon and connection-error handling.
 - Fork owner and contributor: [Xaenchan](https://github.com/Xaenchan), with AI-assisted implementation.
-- Privacy policy/menu version: 1.3.0. Policy file schema version: 2.
+- Privacy policy/menu version: 1.5.0. Policy file schema version: 2.
 
 The intended environment is a separate browser profile used for AI-assisted userscript development, potentially
 signed in to test sites. Reduce accidental disclosure while preserving ordinary page inspection and debugging.
@@ -110,14 +110,57 @@ sctl privacy revoke /all
 | `defaultGrantMinutes` | 1–90000 or -1 | 30 | Duration of new level 1 rules when omitted; -1 is indefinite. Does not change existing timers. |
 | `scriptAccess` | inherit, read-only, blocked | inherit | Restrict direct MCP script tools independently of website permissions. Read-only allows script inspection but not edits, toggles, installs, deletes or execution. Blocked denies all direct script tools. Neither option relaxes the global level, protected UUIDs or native approvals. |
 | `readOnly` | true, false | false | Global override raising levels 1–3 to 4, including script access. |
+| `unrestrictedBrowserTools` | true, false | false | Opt in to advisory browser-wide operations; see below. |
 
 Use menu option 7 or `sctl privacy settings key=value`; multiple settings can be changed together.
 An active wildcard `*` rule takes precedence over defaultLevel, even if set by an earlier release.
 Remove it with `sctl privacy remove "*"` if you want the new fallback to apply. A matching level 5
 site rule always wins. The effective global level is displayed separately from the fallback.
-Script access overrides also disable unrestricted browser-wide tools, since these cannot enforce
+Script access overrides normally disable unrestricted browser-wide tools, since these cannot enforce
 the narrower scope. Script access restrictions are not a sandbox for JavaScript already running
 on allowed pages.
+
+### Unrestricted browser tools (optional)
+
+Set `unrestrictedBrowserTools` to true to remove the extra fork-level restrictions on browser-wide tools.
+This is intended for a dedicated testing profile, especially with default level 1 and a few site exceptions.
+
+```text
+sctl privacy settings unrestrictedBrowserTools=true
+sctl privacy settings unrestrictedBrowserTools=false
+```
+
+With this enabled, browser operations such as window/tab management, bookmarks, history, browser-wide cookies,
+extensions and raw CDP endpoints can run even when individual site rules are restrictive. Existing page actions,
+URL-specific cookies and tab opening/listing still enforce their site rules and normal redaction. Raw
+`cdp_send` requires an explicitly selected level 1 tab. New browser-wide operations that have a single explicit
+URL require that URL to be level 1. Unscoped tools can return unfiltered data or affect blocked sites; they
+cannot reliably enforce site rules. Global read-only and an effective global level 5 disable the override.
+Independent direct userscript protections and upstream approvals remain unchanged.
+
+The read-only MCP tool `privacy_permissions` returns the **current** default, active rules, expiry, effective
+global/script levels and override state. MCP initialization instructions and tool descriptions tell AI clients
+to consult it before browser-wide operations, respect the configured restrictions, use narrower tools where
+possible, and request a local grant rather than bypassing a restriction. No custom patterns or protected UUIDs
+are returned by the tool. A client may ignore this guidance: this mode is advisory for unscoped operations,
+not a new security boundary. Raw CDP can access every tab and bypass site filters, and an endpoint already
+created is not revoked merely by changing the setting; close it locally or stop the daemon to revoke access.
+Do not enable this mode on a browser containing sensitive accounts or data that must never be exposed.
+
+### Transparent unrestricted mode
+
+With `defaultLevel=1`, `unrestrictedBrowserTools=true`, no active level 2–5 site rules, read-only disabled,
+no protected scripts, and `scriptAccess=inherit`, a new MCP server exposes the original tool list and
+descriptions without fork-specific instructions or the `privacy_permissions` tool. Expired rules and
+level 1 site entries do not prevent this mode; custom patterns are inactive at level 1 as before.
+Native ScriptCat approvals and upstream browser controls still apply.
+
+The MCP metadata is selected once at server startup. Runtime policy loading and enforcement remain active
+on every call. If restrictions are added during a transparent session, site checks take effect immediately,
+and advisory browser-wide operations that would otherwise bypass those checks are suspended until the server
+is restarted with guidance enabled. Restart the MCP server/tunnel (and refresh the client tool list if cached)
+when switching into or out of transparent mode. Previously opened raw CDP endpoints retain the existing
+lifetime and must be closed separately. No new configuration field or schema migration is required.
 
 ### File format and migration
 
@@ -128,6 +171,7 @@ absolute RFC3339 timestamp with timezone, or numeric -1. Absolute expiry survive
 {
   "version": 2,
   "defaultLevel": 2,
+  "unrestrictedBrowserTools": false,
   "defaultGrantMinutes": 30,
   "scriptAccess": "inherit",
   "sites": {
@@ -140,7 +184,7 @@ absolute RFC3339 timestamp with timezone, or numeric -1. Absolute expiry survive
 }
 ```
 
-Existing version 2 files without the three new settings keep the old defaults. No schema change is required.
+Existing version 2 files without the optional settings keep the old defaults. No schema change is required.
 Older executables reject the new fields; retain a backup policy for rollback.
 
 Version 1 files migrate in memory and save as version 2 on the next menu or CLI change. Blocks become level 5,
@@ -172,7 +216,7 @@ locally because filtered source may contain redaction markers. Never substitute 
 | Policy and request gate | `internal/client/mcpserver/privacy.go`, `internal/cli/mcp.go` | Single shared wrapper around BridgeCaller checks host, script UUID, action and expiry before forwarding. Deny unrecognized operations by default. Keep the wrapper wired to the actual MCP client. |
 | Response filter | `internal/client/mcpserver/privacy_filter.go`, `privacy_test.go` | Sanitize before both MCP output representations. Filter nested records and safe headers; keep raw images limited to levels 1 and 2. Preserve numeric values and discard unsafe error detail. |
 | Page tool descriptions | `internal/client/mcpserver/page.go` | Describe the explicit target, grant and headers-only conditions to agents. Check descriptions whenever tool definitions change. |
-| Local menu | `internal/cli/privacy.go`, `internal/cli/cli.go`, `scripts/privacy/` | Local-only management, no background process or dependency. Expiry is persisted rather than maintained by a timer. The menu is not an MCP tool. |
+| Local menu | `internal/cli/privacy.go`, `internal/cli/cli.go`, `scripts/privacy/` | Local-only management, no background process or dependency. Expiry is persisted rather than maintained by a timer. The menu is not an MCP tool. The separate `privacy_permissions` tool in `privacy_guidance.go` is read-only and supplies current policy information. |
 
 ## Upstream synchronization checklist
 
@@ -213,7 +257,7 @@ From the sctl source directory on Linux, put that toolchain's bin directory on P
 ```bash
 export GOTOOLCHAIN=local
 GOOS=windows GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X github.com/scriptscat/sctl/internal/cli.Version=0.4.0-privacy.1.3.0" \
+  -ldflags "-s -w -X github.com/scriptscat/sctl/internal/cli.Version=0.4.0-privacy.1.5.0" \
   -o sctl.exe ./cmd/sctl
 ```
 
