@@ -29,6 +29,8 @@ Screenshots are unmasked. The ordinary local CLI retains upstream behavior.
 Run `sctl privacy` or use [commands and shortcuts](./docs/fork-privacy.md#commands-and-shortcuts).
 For example, `sctl privacy set app.example.org=1:30 *.example.net=5:-1` opens the first site for
 30 minutes and blocks subdomains of the second indefinitely.
+Configure the fallback level, default grant duration and independent script-access restriction with
+`sctl privacy settings` or menu option 7; see [general settings](./docs/fork-privacy.md#general-settings).
 
 - **Setup and configuration:** [Privacy configuration and installation](./docs/fork-privacy.md#setup).
 - **Maintenance:** [Fork changes, source map, limitations and upstream updates](./docs/fork-privacy.md).

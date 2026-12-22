@@ -9,7 +9,7 @@
   [832530a](https://github.com/scriptscat/sctl/commit/832530a5929304bd70445a53024890c872f82fc8),
   retaining the newer daemon and connection-error handling.
 - Fork owner and contributor: [Xaenchan](https://github.com/Xaenchan), with AI-assisted implementation.
-- Privacy policy/menu version: 1.2.0. Policy file schema version: 2.
+- Privacy policy/menu version: 1.3.0. Policy file schema version: 2.
 
 The intended environment is a separate browser profile used for AI-assisted userscript development, potentially
 signed in to test sites. Reduce accidental disclosure while preserving ordinary page inspection and debugging.
@@ -44,7 +44,7 @@ workflow is unchanged and does not package these extra files automatically.
 Run `sctl privacy` or open `Privacy.bat`. The menu displays active and expired rules. Choose 1 to enter one
 or several rules separated by spaces. Changes apply on the next MCP call. No confirmation or restart is
 needed. Option 2 protects script UUIDs, 3 edits custom Go regex patterns, 4 toggles global read-only,
-5 checks a hostname, and 6 removes exact rule entries. The menu and CLI share the same validator and file.
+5 checks a hostname, 6 removes exact rule entries, and 7 changes settings. The menu and CLI share the same validator and file.
 Keep one settings editor open at a time. A missing or unreadable policy denies MCP calls.
 
 ### Five levels
@@ -59,11 +59,13 @@ Keep one settings editor open at a time. A missing or unreadable policy denies M
 
 Use an explicit tabId from tabs_list and select a browser if multiple instances are online.
 The browser-wide scope is `*`. A **global** level 1 with no active stricter rules, protected UUIDs or
-read-only override passes through the upstream tools, including raw CDP, cookie enumeration, history and
+read-only/script-access override passes through the upstream tools, including raw CDP, cookie enumeration, history and
 background script execution. Those operations cannot be confined to a site, so a single host set to level 1
-does not unlock them. Global level 5 stops all MCP access. Native approvals and pairing still apply.
+does not unlock them. An active `*=5` rule stops all MCP access; `defaultLevel=5` instead allows explicitly listed sites and
+filtered browser/tab discovery when an active exception exists. Native approvals and pairing still apply.
 
-Scripts have no single origin. Their permissions follow the global level. At levels 2 and 3, allow list,
+Scripts have no single origin. Their permissions follow the effective global level, with the optional
+`scriptAccess` restriction below. At levels 2 and 3, allow list,
 metadata, source, search, logs, inline installation and edit/toggle/delete requests. At level 4, only the
 read operations remain. Protected UUIDs are hidden and direct operations on them denied. Any protected
 UUID disables installs to avoid replacement. ScriptCat applies its own source-disclosure and write policy.
@@ -77,6 +79,8 @@ arguments after `privacy`. In PowerShell, quote wildcard arguments. In the inter
 
 ```text
 sctl privacy list
+sctl privacy settings
+sctl privacy settings defaultLevel=3 defaultGrantMinutes=60 scriptAccess=read-only
 sctl privacy check app.example.org
 sctl privacy set app.example.org=1:30 *.example.net=3:-1
 sctl privacy set example.org=5:-1 *.example.org=5:-1
@@ -88,15 +92,32 @@ sctl privacy revoke /all
 ```
 
 - Syntax is `host=level:minutes`. Use 1–90000 minutes or -1 indefinitely. Without a duration, level 1
-  defaults to 30 minutes and levels 2–5 persist. Each host has one slot. Setting it replaces its previous
-  entry. Expiry falls back to remaining rules or level 2, without restoring a replaced entry.
-- `grant` is shorthand for level 1. A bare host or pasted web URL uses 30 minutes. Use hostnames for
+  uses defaultGrantMinutes (initially 30) and levels 2–5 persist. Each host has one slot. Setting it replaces its previous
+  entry. Expiry falls back to remaining rules or defaultLevel, without restoring a replaced entry.
+- `grant` is shorthand for level 1. A bare host or pasted web URL uses defaultGrantMinutes. Use hostnames for
   custom durations. `revoke /all` removes level 1 entries only. `remove` deletes any named rule.
 - Keep a Windows shortcut targeting `J:\sctl\sctl.exe privacy set app.example.org=1:30` for repeated use.
   Only the local owner should change permissions. A denied tool can suggest a command to the owner.
 - Exact hostnames cover all ports. Use ASCII or punycode. Wildcard subdomains exclude the apex.
   Any active matching block wins, then exact host, longest matching wildcard, global rule and default.
   Read-only raises levels 1–3 to 4. It does not erase timers. Check the effective level after changes.
+
+### General settings
+
+| Setting | Values | Default | Effect |
+|---|---|---|---|
+| `defaultLevel` | 1–5 | 2 | Fallback for hosts with no active matching site rule. Level 5 is useful as an allowlist; add explicit exceptions. |
+| `defaultGrantMinutes` | 1–90000 or -1 | 30 | Duration of new level 1 rules when omitted; -1 is indefinite. Does not change existing timers. |
+| `scriptAccess` | inherit, read-only, blocked | inherit | Restrict direct MCP script tools independently of website permissions. Read-only allows script inspection but not edits, toggles, installs, deletes or execution. Blocked denies all direct script tools. Neither option relaxes the global level, protected UUIDs or native approvals. |
+| `readOnly` | true, false | false | Global override raising levels 1–3 to 4, including script access. |
+
+Use menu option 7 or `sctl privacy settings key=value`; multiple settings can be changed together.
+An active wildcard `*` rule takes precedence over defaultLevel, even if set by an earlier release.
+Remove it with `sctl privacy remove "*"` if you want the new fallback to apply. A matching level 5
+site rule always wins. The effective global level is displayed separately from the fallback.
+Script access overrides also disable unrestricted browser-wide tools, since these cannot enforce
+the narrower scope. Script access restrictions are not a sandbox for JavaScript already running
+on allowed pages.
 
 ### File format and migration
 
@@ -106,6 +127,9 @@ absolute RFC3339 timestamp with timezone, or numeric -1. Absolute expiry survive
 ```json
 {
   "version": 2,
+  "defaultLevel": 2,
+  "defaultGrantMinutes": 30,
+  "scriptAccess": "inherit",
   "sites": {
     "app.example.org": {"level": 1, "until": "2027-01-15T18:00:00+01:00"},
     "*.example.net": {"level": 5, "until": -1}
@@ -115,6 +139,9 @@ absolute RFC3339 timestamp with timezone, or numeric -1. Absolute expiry survive
   "readOnly": false
 }
 ```
+
+Existing version 2 files without the three new settings keep the old defaults. No schema change is required.
+Older executables reject the new fields; retain a backup policy for rollback.
 
 Version 1 files migrate in memory and save as version 2 on the next menu or CLI change. Blocks become level 5,
 old grants become level 2 and requireEvalGrant becomes a global level 3 rule when true. Otherwise level 2
@@ -186,7 +213,7 @@ From the sctl source directory on Linux, put that toolchain's bin directory on P
 ```bash
 export GOTOOLCHAIN=local
 GOOS=windows GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X github.com/scriptscat/sctl/internal/cli.Version=0.4.0-privacy.1.2.0" \
+  -ldflags "-s -w -X github.com/scriptscat/sctl/internal/cli.Version=0.4.0-privacy.1.3.0" \
   -o sctl.exe ./cmd/sctl
 ```
 

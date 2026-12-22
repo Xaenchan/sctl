@@ -1,5 +1,8 @@
 {
   "version": 2,
+  "defaultLevel": 2,
+  "defaultGrantMinutes": 30,
+  "scriptAccess": "inherit",
   "sites": {
     "accounts.google.com": {
       "level": 5,
