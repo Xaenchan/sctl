@@ -69,7 +69,7 @@ func TestPrivacyBoundary(t *testing.T) {
 }
 
 func TestFilter(t *testing.T) {
-	p := Policy{Version: 1, Blocked: []string{"*.private.test"}, Patterns: []string{`invoice-[0-9]+`}, Protected: []string{"private-id"}}
+	p := Policy{Version: 1, DefaultLevel: 2, DefaultGrantMinutes: 30, ScriptAccess: "inherit", Blocked: []string{"*.private.test"}, Patterns: []string{`invoice-[0-9]+`}, Protected: []string{"private-id"}}
 	if e := p.validate(); e != nil {
 		t.Fatal(e)
 	}
@@ -95,7 +95,7 @@ func TestIndependentSiteExpiry(t *testing.T) {
 }
 
 func TestSiteLevels(t *testing.T) {
-	p := Policy{Version: 2, Sites: map[string]SiteRule{"*.example.org": {3, -1}, "app.example.org": {1, -1}, "expired.org": {5, 1}}}
+	p := Policy{Version: 2, DefaultLevel: 2, DefaultGrantMinutes: 30, ScriptAccess: "inherit", Sites: map[string]SiteRule{"*.example.org": {3, -1}, "app.example.org": {1, -1}, "expired.org": {5, 1}}}
 	if err := p.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +166,56 @@ func TestNetworkDestinationAndPageLevels(t *testing.T) {
 		if page("debug.request") != (level <= 3) || (f.bodies == 1) != (level <= 2) {
 			t.Fatal("normal body", level)
 		}
+	}
+}
+
+func TestConfigurableDefaultsAndScriptAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"version":2}`)
+	p, err := LoadPolicy(path)
+	if err != nil || p.Level("a.test") != 2 || p.DefaultGrantMinutes != 30 || p.ScriptAccess != "inherit" {
+		t.Fatal(p, err)
+	}
+	for _, s := range []string{
+		`{"version":2,"defaultLevel":0}`, `{"version":2,"defaultLevel":6}`,
+		`{"version":2,"defaultGrantMinutes":0}`, `{"version":2,"defaultGrantMinutes":90001}`,
+		`{"version":2,"scriptAccess":"invalid"}`,
+	} {
+		write(s)
+		if _, err := LoadPolicy(path); err == nil {
+			t.Fatal("accepted", s)
+		}
+	}
+	write(`{"version":2,"defaultLevel":5,"sites":{"app.test":{"level":2,"until":-1}}}`)
+	f := &fakeCaller{result: control.CallResult{OK: true, Result: json.RawMessage(`{"tabs":[{"tabId":1,"url":"https://app.test/"},{"tabId":2,"url":"https://hidden.test/"}]}`)}}
+	g := Private(f, path)
+	call := func(a, in string) control.CallResult {
+		r, _ := g.Call(context.Background(), a, control.Target{}, json.RawMessage(in), nil)
+		return r
+	}
+	r := call("tabs.list", "{}")
+	if !r.OK || !strings.Contains(string(r.Result), "app.test") || strings.Contains(string(r.Result), "hidden.test") {
+		t.Fatal(r)
+	}
+	if call("scripts.list", "{}").OK {
+		t.Fatal("default block allowed scripts")
+	}
+	write(`{"version":2,"defaultLevel":1,"scriptAccess":"read-only"}`)
+	if !call("scripts.list", "{}").OK || call("scripts.edit.request", `{"uuid":"test"}`).OK || call("scripts.run", `{"uuid":"test"}`).OK {
+		t.Fatal("script read-only bypass")
+	}
+	p, err = LoadPolicy(path)
+	if err != nil || p.unrestricted() {
+		t.Fatal("raw passthrough with script restriction")
+	}
+	write(`{"version":2,"defaultLevel":2,"scriptAccess":"blocked"}`)
+	if call("scripts.list", "{}").OK || !call("tabs.list", "{}").OK {
+		t.Fatal("script block affected page listing")
 	}
 }

@@ -1,4 +1,4 @@
-// privacy.go v1.2.0 — 仅本机交互式菜单，不注册 MCP 工具。
+// privacy.go v1.3.0 — 仅本机交互式菜单，不注册 MCP 工具。
 package cli
 
 import (
@@ -18,7 +18,7 @@ import (
 )
 
 func newPrivacyCmd() *cobra.Command {
-	return &cobra.Command{Use: "privacy [list|set|remove|check|grant|revoke] [host=level:minutes ...]", Short: "Manage local MCP privacy rules", RunE: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "privacy [list|settings|set|remove|check|grant|revoke] [host=level:minutes ...]", Short: "Manage local MCP privacy rules", RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := mcpserver.PolicyPath()
 		if err != nil {
 			return err
@@ -28,7 +28,7 @@ func newPrivacyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if args[0] == "list" {
+			if args[0] == "list" || (args[0] == "settings" && len(args) == 1) {
 				showGrants(cmd.OutOrStdout(), policy)
 				return nil
 			}
@@ -60,7 +60,7 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 		}
 		return strings.TrimSpace(scan.Text())
 	}
-	fmt.Fprintln(out, "sctl Privacy 1.2.0   |   MCP only\n"+path)
+	fmt.Fprintln(out, "sctl Privacy 1.3.0   |   MCP only\n"+path)
 	for !closed {
 		p, err := mcpserver.LoadPolicy(path)
 		if err != nil {
@@ -69,7 +69,7 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 		showGrants(out, p)
 		fmt.Fprintln(out, "1 Full | 2 Standard | 3 Limited | 4 Inspect | 5 Block")
 		fmt.Fprintln(out, "[1] Set sites  [2] Protected scripts  [3] Secret patterns")
-		fmt.Fprintln(out, "[4] Toggle read-only  [5] Check host  [6] Remove rules  [Enter] Exit")
+		fmt.Fprintln(out, "[4] Toggle read-only  [5] Check host  [6] Remove rules\n[7] Settings  [Enter] Exit")
 		choice := ask("> ")
 		switch choice {
 		case "":
@@ -102,6 +102,16 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 			h := ask("Hostname: ")
 			fmt.Fprintln(out, "Effective level:", p.Level(strings.ToLower(h)))
 			continue
+		case "7":
+			fmt.Fprintln(out, "defaultLevel=1-5 | defaultGrantMinutes=1-90000 or -1 | scriptAccess=inherit/read-only/blocked")
+			line := ask("Setting=value (one or more; Enter to cancel): ")
+			if line == "" {
+				continue
+			}
+			if err := changeGrants(&p, "settings", strings.Fields(line)); err != nil {
+				fmt.Fprintln(out, err)
+				continue
+			}
 		case "1", "6":
 			action, prompt := "set", "host=level:minutes ... (example.org=1:30 *.example.net=5:-1): "
 			if choice == "6" {
@@ -132,6 +142,42 @@ func privacyMenu(path string, in io.Reader, out io.Writer) error {
 func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 	if len(entries) == 0 {
 		return errors.New("use set host=level:minutes, remove host or list")
+	}
+	if action == "settings" {
+		for _, entry := range entries {
+			key, value, ok := strings.Cut(entry, "=")
+			if !ok {
+				return errors.New("use setting=value")
+			}
+			switch key {
+			case "defaultLevel":
+				n, err := strconv.Atoi(value)
+				if err != nil || n < 1 || n > 5 {
+					return errors.New("defaultLevel must be 1-5")
+				}
+				p.DefaultLevel = n
+			case "defaultGrantMinutes":
+				n, err := strconv.Atoi(value)
+				if err != nil || (n != -1 && (n < 1 || n > 90000)) {
+					return errors.New("defaultGrantMinutes must be 1-90000 or -1")
+				}
+				p.DefaultGrantMinutes = n
+			case "scriptAccess":
+				switch value {
+				case "inherit", "read-only", "blocked":
+					p.ScriptAccess = value
+				default:
+					return errors.New("scriptAccess must be inherit, read-only or blocked")
+				}
+			default:
+				return errors.New("unknown setting")
+			}
+		}
+		return nil
+	}
+	defaultMinutes := p.DefaultGrantMinutes
+	if defaultMinutes == 0 {
+		defaultMinutes = 30
 	}
 	now := time.Now().Unix()
 	for _, entry := range entries {
@@ -166,7 +212,7 @@ func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 		}
 		if action == "grant" {
 			if !has {
-				spec = "30"
+				spec = strconv.Itoa(defaultMinutes)
 			}
 			spec = "1:" + spec
 		} else if action != "set" {
@@ -180,7 +226,7 @@ func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 		if !timed {
 			duration = "-1"
 			if n == 1 {
-				duration = "30"
+				duration = strconv.Itoa(defaultMinutes)
 			}
 		}
 		minutes, err := strconv.Atoi(duration)
@@ -196,7 +242,8 @@ func changeGrants(p *mcpserver.Policy, action string, entries []string) error {
 	return nil
 }
 func showGrants(out io.Writer, p mcpserver.Policy) {
-	fmt.Fprintf(out, "Global level %d | Read-only %t\n", p.Level("*"), p.ReadOnly)
+	fmt.Fprintf(out, "Default level %d | Effective global level %d | Read-only %t\n", p.DefaultLevel, p.Level("*"), p.ReadOnly)
+	fmt.Fprintf(out, "Default grant minutes %d | Script access %s\n", p.DefaultGrantMinutes, p.ScriptAccess)
 	hosts := []string{}
 	for h := range p.Sites {
 		hosts = append(hosts, h)

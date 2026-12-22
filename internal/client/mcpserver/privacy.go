@@ -1,4 +1,4 @@
-// privacy.go v1.2.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
+// privacy.go v1.3.0 — MCP 本机策略。每次调用重新读取，策略缺失时拒绝访问。
 package mcpserver
 
 import (
@@ -17,21 +17,24 @@ import (
 	"github.com/scriptscat/sctl/internal/client/control"
 )
 
-// Policy 仅由本机管理；临时授权只扩展页面操作，不解除黑名单或脱敏。
+// Policy 仅由本机管理；站点规则覆盖默认级别，但不能解除匹配的禁止规则。
 type Policy struct {
-	Sites            map[string]SiteRule `json:"sites"`
-	level            int
-	insideBody       bool
-	Version          int               `json:"version"`
-	ReadOnly         bool              `json:"readOnly"`
-	Blocked          []string          `json:"blocked,omitempty"`
-	Protected        []string          `json:"protected"`
-	Patterns         []string          `json:"patterns"`
-	Grants           map[string]Expiry `json:"grants,omitempty"`
-	RequireEvalGrant bool              `json:"requireEvalGrant,omitempty"`
-	Scope            string            `json:"scope,omitempty"`
-	Until            int64             `json:"until,omitempty"`
-	rules            []*regexp.Regexp
+	DefaultLevel        int                 `json:"defaultLevel"`
+	DefaultGrantMinutes int                 `json:"defaultGrantMinutes"`
+	ScriptAccess        string              `json:"scriptAccess"`
+	Sites               map[string]SiteRule `json:"sites"`
+	level               int
+	insideBody          bool
+	Version             int               `json:"version"`
+	ReadOnly            bool              `json:"readOnly"`
+	Blocked             []string          `json:"blocked,omitempty"`
+	Protected           []string          `json:"protected"`
+	Patterns            []string          `json:"patterns"`
+	Grants              map[string]Expiry `json:"grants,omitempty"`
+	RequireEvalGrant    bool              `json:"requireEvalGrant,omitempty"`
+	Scope               string            `json:"scope,omitempty"`
+	Until               int64             `json:"until,omitempty"`
+	rules               []*regexp.Regexp
 }
 
 // Expiry 使用绝对时间，避免每次重读文件时重置倒计时。-1 表示永久。
@@ -79,6 +82,17 @@ func validHost(h string) bool {
 	return true
 }
 func (p *Policy) validate() error {
+	if p.DefaultLevel < 1 || p.DefaultLevel > 5 {
+		return errors.New("defaultLevel must be 1-5")
+	}
+	if p.DefaultGrantMinutes != -1 && (p.DefaultGrantMinutes < 1 || p.DefaultGrantMinutes > 90000) {
+		return errors.New("defaultGrantMinutes must be 1-90000 or -1")
+	}
+	switch p.ScriptAccess {
+	case "inherit", "read-only", "blocked":
+	default:
+		return errors.New("scriptAccess must be inherit, read-only or blocked")
+	}
 	if p.Version != 1 && p.Version != 2 {
 		return errors.New("expected policy version 1 or 2")
 	}
@@ -133,7 +147,7 @@ func (p *Policy) validate() error {
 
 // LoadPolicy 拒绝未知字段及尾随内容，避免拼写错误静默取消限制。
 func LoadPolicy(path string) (Policy, error) {
-	var p Policy
+	p := Policy{DefaultLevel: 2, DefaultGrantMinutes: 30, ScriptAccess: "inherit"}
 	b, e := os.ReadFile(path)
 	if e != nil {
 		return p, e
@@ -149,6 +163,15 @@ func LoadPolicy(path string) (Policy, error) {
 
 // SavePolicy 校验后在同目录替换；失败时保留旧文件。
 func SavePolicy(path string, p Policy) error {
+	if p.DefaultLevel == 0 {
+		p.DefaultLevel = 2
+	}
+	if p.DefaultGrantMinutes == 0 {
+		p.DefaultGrantMinutes = 30
+	}
+	if p.ScriptAccess == "" {
+		p.ScriptAccess = "inherit"
+	}
 	if e := p.validate(); e != nil {
 		return e
 	}
@@ -200,7 +223,10 @@ func (p Policy) Level(h string) int {
 	if h == "" {
 		return 5
 	}
-	n, best := 2, -1
+	n, best := p.DefaultLevel, -1
+	if n == 0 {
+		n = 2
+	}
 	for site, r := range p.Sites {
 		if !r.Active() || !matches(h, site) {
 			continue
@@ -225,7 +251,7 @@ func (p Policy) allowed(h string) bool { return p.Level(h) < 5 }
 
 // 不能限定站点的工具仅在全局开放且没有例外时直通。
 func (p Policy) unrestricted() bool {
-	if p.Level("*") != 1 || len(p.Protected) > 0 {
+	if p.Level("*") != 1 || len(p.Protected) > 0 || (p.ScriptAccess != "" && p.ScriptAccess != "inherit") {
 		return false
 	}
 	for _, r := range p.Sites {
@@ -235,11 +261,55 @@ func (p Policy) unrestricted() bool {
 	}
 	return true
 }
-func hint(h string, n int) (control.CallResult, error) {
+
+// 默认禁止与显式全局禁止不同：前者允许站点例外，后者不能覆盖。
+func (p Policy) canDiscover() bool {
+	if p.Level("*") < 5 {
+		return true
+	}
+	if r := p.Sites["*"]; r.Active() && r.Level == 5 {
+		return false
+	}
+	for _, r := range p.Sites {
+		if r.Active() && r.Level < 5 {
+			return true
+		}
+	}
+	return false
+}
+
+// 脚本没有单一站点；独立限制只收紧全局级别。
+func (p Policy) scriptLevel() int {
+	n := p.Level("*")
+	switch p.ScriptAccess {
+	case "read-only":
+		return max(n, 4)
+	case "blocked":
+		return 5
+	default:
+		return n
+	}
+}
+
+// 列表保留允许的站点，但不能以默认禁止级别遮盖允许站点的数据。
+func (p Policy) callLevel(action, host string) int {
+	switch {
+	case strings.HasPrefix(action, "scripts."):
+		return p.scriptLevel()
+	case strings.HasPrefix(action, "cookies.") || action == "tabs.open":
+		return p.Level(host)
+	case action == "tabs.list" && p.canDiscover() && p.Level("*") == 5:
+		return 2
+	default:
+		return p.Level("*")
+	}
+}
+
+func (p Policy) hint(h string, n int) (control.CallResult, error) {
 	if !validHost(h) || n == 5 {
 		return denied("Blocked. Ask the owner to review local privacy rules.")
 	}
-	return denied(fmt.Sprintf("Level %d. Ask the owner to run locally: sctl privacy set %s=2:30", n, h))
+	return denied(fmt.Sprintf("Level %d. Ask the owner to run locally: sctl privacy set %s=2:%d", n, h, p.DefaultGrantMinutes))
 }
 func (p Policy) protected(id string) bool {
 	for _, s := range p.Protected {
@@ -276,7 +346,7 @@ func (g *privateCaller) Browsers(ctx context.Context) ([]control.BrowserInfo, er
 	if e != nil {
 		return nil, errors.New(badConfig)
 	}
-	if p.Level("*") == 5 {
+	if !p.canDiscover() {
 		return nil, errors.New(noAccess)
 	}
 	if p.unrestricted() {
@@ -300,15 +370,15 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 	if p.unrestricted() {
 		return g.BridgeCaller.Call(ctx, a, t, in, pending)
 	}
-	p.level = p.Level("*")
-	if p.level == 5 {
-		return denied(noAccess)
-	}
 	var x struct{ UUID, URL, Code string }
 	if json.Unmarshal(in, &x) != nil || p.protected(x.UUID) {
 		return denied(noAccess)
 	}
 	host := hostname(x.URL)
+	p.level = p.callLevel(a, host)
+	if p.level == 5 {
+		return denied(noAccess)
+	}
 	switch a {
 	case "cookies.list", "cookies.get", "cookies.set", "cookies.remove":
 		if host == "" {
@@ -316,7 +386,7 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		}
 		p.level = p.Level(host)
 		if p.level > 2 {
-			return hint(host, p.level)
+			return p.hint(host, p.level)
 		}
 		if p.level != 1 && (a == "cookies.set" || a == "cookies.remove") {
 			return denied("Cookie writes require site level 1.")
@@ -348,10 +418,7 @@ func (g *privateCaller) Call(ctx context.Context, a string, t control.Target, in
 		if err != nil || current.protected(x.UUID) {
 			return denied(noAccess)
 		}
-		current.level = current.Level("*")
-		if strings.HasPrefix(a, "cookies.") {
-			current.level = current.Level(host)
-		}
+		current.level = current.callLevel(a, host)
 		if current.level > p.level {
 			return denied(noAccess)
 		}
@@ -399,24 +466,24 @@ func (g *privateCaller) Page(ctx context.Context, q control.PageRequest) (contro
 	}
 	n := p.Level(h)
 	if n == 5 {
-		return hint(h, n)
+		return p.hint(h, n)
 	}
 	if n >= 4 && q.Activate {
-		return hint(h, n)
+		return p.hint(h, n)
 	}
 	switch q.Action {
 	case "snapshot", "wait", "detach", "debug.stop":
 	case "debug.status", "debug.console", "debug.network", "debug.request":
 		if n >= 4 {
-			return hint(h, n)
+			return p.hint(h, n)
 		}
 	case "eval", "screenshot":
 		if n > 2 {
-			return hint(h, n)
+			return p.hint(h, n)
 		}
 	case "debug.start", "debug.clear", "scroll", "type", "click", "hover", "fill", "press", "select", "dialog":
 		if n >= 4 {
-			return hint(h, n)
+			return p.hint(h, n)
 		}
 	case "navigate":
 		var a struct{ Action, URL string }

@@ -21,3 +21,19 @@ func TestPrivacyRules(t *testing.T) {
 		t.Fatal("revocation changed blocks")
 	}
 }
+
+func TestPrivacySettingsAndGrantDuration(t *testing.T) {
+	p := mcpserver.Policy{Version: 2, Sites: map[string]mcpserver.SiteRule{}}
+	if err := changeGrants(&p, "settings", []string{"defaultLevel=3", "defaultGrantMinutes=-1", "scriptAccess=read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeGrants(&p, "grant", []string{"a.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeGrants(&p, "set", []string{"b.test=1", "c.test=2"}); err != nil {
+		t.Fatal(err)
+	}
+	if p.Level("unknown.test") != 3 || p.Sites["a.test"].Until != -1 || p.Sites["b.test"].Until != -1 || p.Sites["c.test"].Until != -1 || p.ScriptAccess != "read-only" {
+		t.Fatal(p)
+	}
+}
